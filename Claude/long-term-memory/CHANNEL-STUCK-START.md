@@ -59,14 +59,32 @@ Built and tested on 2026-11-30 and 12-01 as a candidate for firmware `2.0.1` (co
 - Second board, a 10 kΩ on its fitting 1 µA range and a 1 kΩ on 10 µA: right 29 of 29 and cleanly, also after 10 minutes idle and as the second of two channels.
 - A command during a start (a new bias, a new range, a bias at or above the start bias, off, the same command again) ends where it should, 27 of 27.
 - The same three steps sent from a PC to firmware that does not do them started every resistor right, 21 of 21, so SPARC CS could send them itself.
+- After a pause of 2 s or 20 s between off and on (first board, all four channels, 8 mV on fitting ranges): right 44 of 44.
+- Below 1 kΩ: a 219.9 Ω on the 100 µA range at 8 mV, which holds about 65 µA on the 1000 µA range during the start: right, reading 218.7 Ω, and 218.8 Ω at 15 mV. No jam.
+- On the second board a 1 kΩ and a 2.2 kΩ start right at 8 mV on the 100 µA range, one and two ranges above the one that fits (22 of 22; the 1 kΩ also at 4 mV, 5 of 5), and the 1 kΩ on 1000 µA too (3 of 3). There the too-large range bites the 10 kΩ, not these.
+- A third board, new from the box, with a 10 kΩ: right at 8 mV on its fitting 1 µA range (9,972 Ω), and stuck 2 of 2 at 8 mV on 10 µA (899 Ω), exactly as the second board.
+
+**At 15 mV the sequence does not run** (a bias at or above the start bias is connected directly, as before `2.0.1`), and that is the setting of the first sensors the boards were sent out for: 0.2 to 2 kΩ at 15 mV on the 100 µA range. Measured there on 2026-12-01, on the two boards chosen to go, with resistors of 219.9 Ω to 10 kΩ on all eight channels:
+
+- every start right, alone and with three channels switched on back to back, after pauses of 2 s and 20 s, and through holds of 15 minutes (resistors of the sensors' size stayed within 0.03 %);
+- an asked 15 mV is sensed as 14.78 to 15.03 mV depending on the channel, under the 15.8 mV limit, and each resistor of the sensors' size reads the same at 15 mV as at 8 mV to within 0.2 %: nothing clips;
+- a board reads the same on a direct micro-USB to USB-A cable as on a hub with its own supply (30 starts, the same readings to 0.02 %).
 
 **What it cannot do.**
 
-- **A range too large on a board whose loop swings by itself.** The second board's 10 kΩ on the 10 µA and 100 µA ranges stayed stuck 10 of 10, with every order of the steps (also sent from a PC). Only the smallest range that fits the sensor reads right there. So the fix needs the rule: **always the smallest range that carries the sensor's current.**
+- **A range too large on a board whose loop swings by itself.** The second board's 10 kΩ on the 10 µA and 100 µA ranges stayed stuck 10 of 10, with every order of the steps (also sent from a PC), and the third board's 10 kΩ did the same on 10 µA; the first board's does not. Only the smallest range that fits the sensor reads right there. So the fix needs the rule: **always the smallest range that carries the sensor's current.**
 - **The jam.** A range too small for the current, commanded outright, still jams the channel.
 - **A fast start.** Readings are steady from about 5 s after the command, not 3.
 
-**Not tested** (as of 2026-12-01): a sensor below 1 kΩ (the vendor's own sample sensor read about 31 Ω, and its manual says the driver cannot hold 15 mV on less than 11 Ω, so a start bias on a sensor of a few tens of ohms needs a bench run before any release); a rest of only seconds between off and on; a 2.2 kΩ or 4.7 kΩ on the second board; more than two boards; a real sensor.
+**Not tested** (as of 2026-12-01): a sensor of tens of ohms (the lowest resistor on the bench was 219.9 Ω; the vendor's own sample sensor read about 31 Ω, and its manual says the driver cannot hold 15 mV on less than 11 Ω); a 4.7 kΩ on the second board; more than three boards. SPARC CS was run against real sensors on the third board from that day on; what they showed is not recorded here.
+
+## The first second after any switch-on reads low
+
+Not this fault, and not new in `2.0.1`: on every firmware and at every bias the sensor voltage takes about a second to rise after the relay closes, and the readings taken meanwhile are too low.
+
+- A 1 kΩ at 15 mV on `2.0.1` read 179 Ω at 0.19 s, 835 Ω at 0.37 s, 925 Ω at 0.55 s, 977 Ω at 0.92 s and 989 Ω at 1.28 s. A 2.2 kΩ at 15 mV on `2.0.0` read 144 Ω at 0.18 s, 1,174 Ω at 0.36 s, 2,033 Ω at 0.55 s and 2,178 Ω at 1.27 s.
+- SPARC CS stores those readings as ordinary data, and when it thins a finished run it keeps the run's first reading. So the first row of every run reads low. Dropping or marking the first 1.5 s after a start (5.5 s below the start bias on `2.0.1`) is a SPARC CS change.
+- One more reading can be wrong at a switch-off that also changes the range: the reading in flight is scaled by the new range (a 10 kΩ read 1,010 Ω in the one line after `CH,1,off,0,1000`).
 
 ## What the vendor's schematic says about the cause
 
@@ -95,8 +113,9 @@ From a review of Omnitech's hardware documents on 2026-11-30 (the schematic `273
 ## What is not known (as of 2026-12-01)
 
 - Whether the stuck state really is the loop swinging: it is inferred from the schematic. No oscilloscope has been on it. A multimeter on a channel's labelled test pads (the integrator's output with the channel off; the return point in a jam) would settle parts of it.
-- Why two boards differ in whether the right state holds at a low bias. Their 3.3 V supplies, which set the sense amplifier's ceiling, have not been measured.
-- Anything above 10 kΩ, anything on a real sensor, a negative bias.
+- Why boards differ in whether the right state holds at a low bias on a range too large (two of three stick with a 10 kΩ). Their 3.3 V supplies, which set the sense amplifier's ceiling, have not been measured.
+- Anything above 10 kΩ, and anything measured by us on a real sensor.
+- Why a 10 kΩ at 15 mV on the 100 µA range is noisy on the second board: its sensed voltage scatters by 3 to 12 µV where every other resistor on both boards scatters by 0.1 to 0.3 µV, and it wandered over 0.4 % in a 15 minute hold. The noise moved with the resistor from one channel to another, so it belongs to that resistance on that board, not to a channel. It reads right.
 - On the `v1.0.1` board, whether a long idle or being switched on second made the one stuck start of its two-channel test. A count of starts after idles of ten minutes and more, alone and as second, would tell.
 - What current really flows in a jammed channel: the reading is clipped at the top of the range.
 - Whether a resistor's behaviour holds on all four channels: each has been on two.
@@ -104,5 +123,5 @@ From a review of Omnitech's hardware documents on 2026-11-30 (the schematic `273
 ## Where the evidence is
 
 - The measurements, test by test with their numbers, are in the hub dev plan that carried this work (the firmware side's dated lines from 2026-11-23 to 2026-11-30) and on the FLEET release plan RMD Firmware: "Current Range Bug Diagnosis".
-- The raw readings and the bench scripts that took them (`sweep.py`, `start_modes.py`, `trials.py`, `rest_times.py`, `bench_steps.py`, `all_off.py`) are in `SPARC_CS_DOCUMENTATION` under `tools/rmd_bench/`; its `README.md` lists each run and what it was.
+- The raw readings and the bench scripts that took them (`sweep.py`, `start_modes.py`, `trials.py`, `rest_times.py`, `bench_steps.py`, `all_off.py`, `run_overnight_ali.sh`) are in `SPARC_CS_DOCUMENTATION` under `tools/rmd_bench/`; its `README.md` lists each run and what it was, the runs at 15 mV on the 100 µA range in its section for 2026-12-01.
 - Background: `CSP_RMD_FIRMWARE_CONTROL_NOTES.md` (the jacks, the ±15.8 mV limit, the DMM jack whose pins 5 and 6 carry the sense amplifier's and the current amplifier's raw outputs) and `omnitech_report.md` (the vendor's tests) in `SPARC_CS_DOCUMENTATION`.
