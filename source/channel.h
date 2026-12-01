@@ -52,12 +52,17 @@ struct channel {
 	 * the bias polarity and the TIA gain all hang off it, so a channel without
 	 * one is held isolated for good and never streams -- see ChannelSetState. */
 	bool io_exp_ok;
-	/* The start bias (channel.c, "The start bias"). start_pending is set while a
-	 * channel that was just connected is still held at the start bias;
-	 * start_target is the bias that was asked for and that it is lowered to;
-	 * start_since is the tick at which its relay closed. All three are written
-	 * only under the start lock. */
-	bool start_pending;
+	/* The start sequence (channel.c, "The start bias"). start_phase is 0 when
+	 * none is under way, 1 while a channel that was just connected is held at
+	 * the start bias on the start range, and 2 once its bias has been lowered
+	 * and it waits to be put on the range asked for. start_target and
+	 * start_range (an enum channel_range) are the bias and the range that were
+	 * asked for; start_held is the range it is on meanwhile; start_since is the
+	 * tick at which the present phase began. All are written only under the
+	 * start lock. */
+	uint8_t start_phase;
+	uint8_t start_range;
+	uint8_t start_held;
 	float start_target;
 	TickType_t start_since;
 };
