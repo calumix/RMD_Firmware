@@ -386,10 +386,21 @@ float ChannelReadRTD(uint8_t channel_num){
  *      up to (start bias / bias asked) times what the range asked for was chosen
  *      to carry, and a range too small for its current jams the channel, which
  *      lasts after the bias is lowered;
- *   2. CH_START_HOLD_MS after its relay closed, its bias is lowered to the one
- *      asked for;
- *   3. CH_START_SETTLE_MS after that, it is put on the range asked for.
- * Steps 2 and 3 are taken by MeasTask between two measurements
+ *   2. CH_START_HOLD_MS after its relay closed, its current is measured. If
+ *      that current fits the range asked for (at most CH_START_FIT times the
+ *      range's name, inside what the range reads), the channel is put on the
+ *      range asked for, and CH_START_SETTLE_MS later its bias is lowered to the
+ *      one asked for;
+ *   3. if it does not fit, the other way round: the bias is lowered first, and
+ *      CH_START_SETTLE_MS later the channel is put on the range asked for.
+ * The order of step 2 is the better one, and it is taken whenever it is safe:
+ * the bias then comes down on the smallest range that carries the current,
+ * where a control loop that would swing is held back by the range's own limit.
+ * On one bench board a 10 kOhm lowered on a range ten times too large fell into
+ * the wrong state on the way and needed up to three seconds on its own range
+ * to leave it. Step 3 is for a sensor that sits so high in its range that the
+ * start bias would overload it.
+ * The steps are taken by MeasTask between two measurements
  * (ChannelStartService). The command is answered at once, as before, and its
  * reply names the bias and the range that were asked for. For those seconds a
  * board's MEAS lines show the start; nothing else in any message changes.
@@ -407,6 +418,7 @@ float ChannelReadRTD(uint8_t channel_num){
 #define CH_START_RDAC		58
 #define CH_START_HOLD_MS	2000
 #define CH_START_SETTLE_MS	1000
+#define CH_START_FIT		1.6f
 static SemaphoreHandle_t s_start_lock;
 
 /* The range a channel is connected on: the range asked for, moved up far enough
@@ -494,7 +506,7 @@ void ChannelSetState(uint8_t channel_num, const struct channel_state *state,bool
 			 * already been lowered is set now, the range at the start's end. */
 			ch->start_target = bias;
 			ch->start_range = range;
-			if(ch->start_phase == 1) write_bias = 0;
+			if(ch->start_phase != 2) write_bias = 0;	//phases 1 and 3 are still at the start bias
 			write_range = 0;
 		}else{
 			ch->start_phase = 0;		//asked for the start bias or more: set it now
@@ -514,27 +526,66 @@ void ChannelSetState(uint8_t channel_num, const struct channel_state *state,bool
 	if(s_start_lock != NULL) xSemaphoreGive(s_start_lock);
 }
 
+/* The phases of a start (struct channel, start_phase):
+ *   1  held at the start bias on the start range
+ *   2  bias lowered, waiting to be put on the range asked for
+ *   3  on the range asked for, still at the start bias, waiting to be lowered */
 void ChannelStartService(void){
 	struct channel * ch;
 	TickType_t now;
+	TickType_t since;
+	float current;
+	bool due;
 	int i;
 
 	if(s_start_lock == NULL) return;	//no channel has been set since boot
 	for(i=0;i<NUM_CHANNELS;i++){
 		ch = &channels[i];
 		if(!ch->start_phase) continue;	//the usual case, and it takes no lock
+
+		/* The current at the end of the hold, measured BEFORE the lock is taken:
+		 * a measurement takes 75 ms and more, and the command task must not wait
+		 * that long for the lock. Whether it is used is decided under the lock. */
+		current = NAN;
+		due = 0;
+		since = ch->start_since;
+		if(ch->start_phase == 1
+				&& (TickType_t)(xTaskGetTickCount() - since) >= pdMS_TO_TICKS(CH_START_HOLD_MS)){
+			due = 1;
+			if(ch->start_held != ch->start_range) current = fabsf(ChannelReadCurrent(i));
+		}
+
 		xSemaphoreTake(s_start_lock,portMAX_DELAY);
 		now = xTaskGetTickCount();
 		if(ch->isolate){
 			ch->start_phase = 0;
-		}else if(ch->start_phase == 1
-				&& (TickType_t)(now - ch->start_since) >= pdMS_TO_TICKS(CH_START_HOLD_MS)){
-			_setvoltage(ch,ch->start_target);
-			ch->start_since = now;
-			/* Already on the range asked for: the start is over. */
-			ch->start_phase = (ch->start_held == ch->start_range) ? 0 : 2;
+		}else if(ch->start_phase == 1){
+			if(!due || ch->start_since != since){
+				/* Not yet; or a command began this channel's start again while
+				 * the current was being measured. */
+			}else if(ch->start_held == ch->start_range){
+				/* Already on the range asked for: lower the bias, and the start is over. */
+				_setvoltage(ch,ch->start_target);
+				ch->start_phase = 0;
+			}else if(current == current
+					&& current <= CH_START_FIT * 1e-6f * ChannelRangeNumToUa((enum channel_range)ch->start_range)){
+				/* The current fits the range asked for: the range first. */
+				_setrange(ch,(enum channel_range)ch->start_range);
+				ch->start_phase = 3;
+			}else{
+				/* It does not fit, or it was not measured: the bias first. */
+				_setvoltage(ch,ch->start_target);
+				ch->start_phase = 2;
+			}
+			if(ch->start_phase != 1) ch->start_since = now;
 		}else if(ch->start_phase == 2
 				&& (TickType_t)(now - ch->start_since) >= pdMS_TO_TICKS(CH_START_SETTLE_MS)){
+			_setrange(ch,(enum channel_range)ch->start_range);
+			ch->start_phase = 0;
+		}else if(ch->start_phase == 3
+				&& (TickType_t)(now - ch->start_since) >= pdMS_TO_TICKS(CH_START_SETTLE_MS)){
+			_setvoltage(ch,ch->start_target);
+			/* A command may have asked for another range meanwhile. */
 			_setrange(ch,(enum channel_range)ch->start_range);
 			ch->start_phase = 0;
 		}
