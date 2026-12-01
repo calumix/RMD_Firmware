@@ -19,6 +19,9 @@ void MeasTask(void * params){
 	MessageInit(&msg,q);
 
 	while(1){
+		/* Between two measurements: lower the bias of a channel whose hold at
+		 * the start bias is over (channel.c, "The start bias"). */
+		ChannelStartService();
 		if(!ChannelGetState(chan,NULL)){
 			r = ChannelReadResistance(chan,&v,&c);
 			time_ms = ( ( uint64_t ) ( xTaskGetTickCount() ) * ( uint64_t ) 1000U ) / ( uint64_t ) configTICK_RATE_HZ;;

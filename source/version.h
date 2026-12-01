@@ -24,6 +24,6 @@
  * MEAS and RTD keep their fields exactly, in number and in order, for every
  * 2.y.z: installed SPARC CS builds match those lines by their field count.
  */
-#define FW_VERSION "2.0.0"
+#define FW_VERSION "2.0.1"
 
 #endif /* VERSION_H_ */

@@ -25,7 +25,7 @@ The other half of this contract is SPARC CS's parser and encoder, `poei_protocol
 | `BOARD` | `BOARD,<number>` or `BOARD,NONE` | Reads the number from the EEPROM again. |
 | `BOARD,SET,<n>` | `BOARD,<n>`, or `BOARD,ERR,STORE`, or `BOARD,?` | Writes the number and answers from what was read back. `<n>` is one to four digits. `ERR,STORE`: the chip did not keep it. `?`: not a number from 0 to 9999, or any other form of the command. 0 is a real board, never "none". |
 | `CH,<ch>` | `CH,<ch>,<on\|off>,<bias>,<range>` | Reads channel 1 to 4. |
-| `CH,<ch>,<on\|off>,<bias V>,<range µA>` | the same | Sets it. `on` and `off` are whole words. The reply's bias is read back from the bias chip, printed with six decimals, and can differ a little from the number sent. The reply's range is read back from the IO expander. **A range of 0 in the reply** says the channel's IO expander did not answer: the channel is held off whatever was asked. `off` still sets the bias and range it is given. |
+| `CH,<ch>,<on\|off>,<bias V>,<range µA>` | the same | Sets it. `on` and `off` are whole words. The reply's bias is read back from the bias chip, printed with six decimals, and can differ a little from the number sent. The reply's range is read back from the IO expander. **A range of 0 in the reply** says the channel's IO expander did not answer: the channel is held off whatever was asked. `off` still sets the bias and range it is given. From `2.0.1` a channel switched on below 15 mV goes by way of the start bias (below), and for that time the reply names the bias asked for. |
 | `IOEXP` | `IOEXP,<a1>,<a2>,<a3>,<a4>` | The I2C address of each channel's IO expander (`0x38`… for the TCA9554A, `0x20`… for the TCA9554), or `NONE`. |
 | `BLINK` | `BLINK,OK` | Answered at once; the LEDs then flash for 5 seconds (below). `BLINK,ERR,NOLED` and `BLINK,ERR,BUSY` are part of the protocol and SPARC CS handles them, but `2.0.0` sends neither in practice. |
 | `ECHO,<word>` | `ECHO,<WORD>` | For testing. |
@@ -44,6 +44,14 @@ Errors, each only ever as the answer to a command:
 - `ERROR,BAD CHECKSUM`: the command carried a wrong checksum.
 - `ERROR,INVALID COMMAND,'<NAME>'`: no such command. `$POEI` alone answers `ERROR,INVALID COMMAND,''`.
 - `ERROR,COMMAND PARSE ERROR`: the command exists and its fields are wrong (`CH` with a channel outside 1 to 4, a word that is neither `on` nor `off`, or a number of fields that is neither a read nor a set; `ECHO` with nothing to echo).
+
+## The start bias (from `2.0.1`)
+
+- **What it does.** A channel that goes from off to on with a bias below 15 mV is connected at 15 mV, of the sign asked for, and 1.5 s after its relay closed the firmware lowers it to the bias asked for. It is the firmware's answer to the stuck start (`CHANNEL-STUCK-START.md` beside this file says what that is, and on which boards this was shown to help).
+- **What a PC sees.** The `CH` command is answered at once, as before (the hold is not waited for), and the reply's bias is the one asked for, as the bias chip will read it back after the hold. A `CH,<ch>` read during the hold answers the same. Only the `MEAS` lines show the hold: for about 1.5 s the sensed voltage is near 15 mV, then it falls to the bias asked for. No message changes its fields, which is why this is a `Z` change.
+- **What does not go by way of it.** A bias of 15 mV or more; a `CH … on` to a channel that is already on (its bias is set directly, as before); `off`.
+- **During the hold.** A new `CH … on` for that channel changes what it will be lowered to and does not restart the hold; one asking for 15 mV or more ends the hold and sets that bias; `off` ends it.
+- **How it is built** (`source/channel.c`, "The start bias"). `ChannelSetState` notes the bias asked for and `MeasTask` lowers it between two measurements (`ChannelStartService`), so the lowering can be up to one measurement late (about 0.2 s). One lock keeps the two tasks apart. ⚠ It is created by the first `CH` command that sets a channel, not at boot, to keep the rule that nothing new runs at boot. If it cannot be created, channels are switched on the way `2.0.0` did it.
 
 ## What the version number promises
 
