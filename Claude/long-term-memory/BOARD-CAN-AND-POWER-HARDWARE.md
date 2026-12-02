@@ -18,6 +18,8 @@ What is physically on a 2026-batch RMD board for CAN, external power and USB, an
 
 The firmware has a `USB_POWERED` sense pin (PIO0_26 in `board/pin_mux.c`), and the USB descriptor declares the board self-powered with 100 mA (`source/usb_device_descriptor.c`, `source/usb_device_descriptor.h`).
 
+**The cable decides whether a computer powers the board** (found 2026-12-01). A plain micro-USB to USB-A cable works from a PC, a Mac and a hub alike, and a board on it reads the same as on a hub that has its own supply (same resistors, same readings to 0.02 %). A USB-A to USB-C cable used the wrong way round, its A end in a micro-USB adapter at the board and its C end at the computer, lights the board from a hub and gives it nothing at all from a computer's USB-C port: no lights, and the computer lists no device. A dark board on a direct cable is therefore a cable question before it is a board or firmware fault. The green channel lights come on in the firmware's first second, before USB matters.
+
 ## What is NOT known
 
 1. **The order of the four pins on J3 and J5.** Nothing printed on the board says which terminal is supply, ground, CAN-H or CAN-L. **Do not apply power to J3 until it is known.**

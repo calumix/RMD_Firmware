@@ -52,6 +52,19 @@ struct channel {
 	 * the bias polarity and the TIA gain all hang off it, so a channel without
 	 * one is held isolated for good and never streams -- see ChannelSetState. */
 	bool io_exp_ok;
+	/* The start sequence (channel.c, "The start bias"). start_phase is 0 when
+	 * none is under way, 1 while a channel that was just connected is held at
+	 * the start bias on the start range, and 2 once its bias has been lowered
+	 * and it waits to be put on the range asked for. start_target and
+	 * start_range (an enum channel_range) are the bias and the range that were
+	 * asked for; start_held is the range it is on meanwhile; start_since is the
+	 * tick at which the present phase began. All are written only under the
+	 * start lock. */
+	uint8_t start_phase;
+	uint8_t start_range;
+	uint8_t start_held;
+	float start_target;
+	TickType_t start_since;
 };
 
 #define NUM_CHANNELS 4
@@ -85,6 +98,9 @@ struct channel_state {
 void ChannelInit(void);
 void ChannelSetState(uint8_t channel_num, const struct channel_state *state,bool isolate);
 int ChannelGetState(uint8_t channel_num, struct channel_state *state);
+/* Lowers the bias of every channel whose hold at the start bias is over. Called
+ * by MeasTask between two measurements; costs nothing while no start is pending. */
+void ChannelStartService(void);
 /* I2C address the init probe found this channel's IO expander at, or 0 if none answered. */
 uint8_t ChannelIoExpAddress(uint8_t channel_num);
 /* The LEDs (channel.c says how they are wired). ChannelSetLeds returns 0 when the

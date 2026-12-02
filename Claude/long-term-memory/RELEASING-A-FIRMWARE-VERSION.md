@@ -22,6 +22,17 @@ What the three version numbers promise SPARC CS is in `POEI-COMMANDS-AND-VERSION
 
 A board that was flashed with the candidate needs no second flash at the release: its read-back already matched the released file's sum.
 
+## A fix released in a day: `2.0.1` on 2026-12-01
+
+`2.0.1` changes how a channel is switched on and no message. It was released the evening before two boards went to a customer, and the order above held with these differences:
+
+- **The checks were aimed at the setting the boards go out for** (the customer's bias and range, resistors of the sensors' size on every channel), beside the checks of the fix itself. Ask for that setting first: it decided what had to be measured, and at it the fix's own code did not even run.
+- **The boards that leave were the boards under test,** already on the candidate, so the release flashed nothing.
+- **A third board came from the box** (the trap below), because one bench board refused the image.
+- **SPARC CS's check was asked by Fleet Link in the morning and answered within the hour:** 105 checks and two real runs on one board.
+- **The cable-pull test was not run,** on the ground that the USB code was unchanged, and Ryan was told.
+- **The release was made in the evening on Ryan's word given in the afternoon,** after an unattended run of three hours showed nothing wrong; the run went on through the night, with the rule that no new code is built or shipped unattended.
+
 ## Rules that came out of it
 
 - **A board leaves the bench only on a tagged image.** A board on a test build stays on the bench.
@@ -36,4 +47,6 @@ A board that was flashed with the candidate needs no second flash at the release
 - **Only firmware `2.0.0` or later can write a board's sticker number.** The number sits on the EEPROM, which a flash does not touch. So a board that must run older firmware is flashed with a `2.y.z` image first (`flash_board.py --rom --number N`) and then with the older one: it keeps its number and reports it again when it returns to `2.y.z`. RMD #3 was set up that way on 2026-11-20.
 - **Older images stay in `fw/`.** SPARC CS must refuse a board on `v1.0.1`, and testing that needs such a board. A board moves between images without hands, because `v1.0.1` and later enter the bootloader on command.
 - **A board takes a new COM number when it crosses `2.0.0` in either direction.** From `2.0.0` Windows keys the number on the board's ID; before it, on the hub socket.
+- **A flash can fail on one board, and it leaves that board with no firmware.** On 2026-12-01 one bench board refused the `2.0.1` image twice: `flash-image` stopped after 1.3 s with `Response status = 116 (0x74) FLASH Driver: ECC Error`, and the board sat in its bootloader. The image it had before (`2.0.0`) went back on at the first try with `flash_board.py --rom`, and the refused image flashed without a fault on three other boards, one of them new from the box. So keep the previous image at hand and flash it back; do not count an image as flashable on every board because it flashed on some; and anything that flashes boards away from the bench must be able to do the same. The cause was not known when this was written. The refused image is 828 bytes longer than the one before, so it writes flash pages that the older one never programs on that chip.
+- **A new board is the quickest third board.** A blank board from the box takes an image with `flash_board.py --rom --number N` in under a minute while other boards run tests on the same hub, and a resistor on one channel then gives a first start test.
 - **Read the clock before writing a time into a record.** On release day two times were written from memory and were half an hour wrong.

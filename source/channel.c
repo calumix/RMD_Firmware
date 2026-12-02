@@ -81,10 +81,10 @@ float ChannelRangeNumToScale(enum channel_range r){
 	return ranges[NUM_RANGES-1].scale;
 }
 
-static void _setvoltage(struct channel * ch, float voltage){
+/* The pot count, and the sign, that a bias is set with. */
+static uint8_t _rdac_for(struct channel * ch, float voltage, bool * negative){
 	double calc;
 	uint8_t rdac;
-	bool negative;
 
 	/* voltage is +/-, and is set from ~0 to ~20mV. Actual maximum varies
 	 * because of tolerance of pot
@@ -100,8 +100,29 @@ static void _setvoltage(struct channel * ch, float voltage){
 	calc *= R_TOP/R_AB + (1+ch->pot.tolerance);
 	calc /= VOLT_SET_REF;
 
-	negative = calc < 0;
-	if(negative) calc *= -1;
+	*negative = calc < 0;
+	if(*negative) calc *= -1;
+	rdac = calc + 0.5;
+	if(rdac >= RDAC_COUNTS) rdac = RDAC_COUNTS-1;
+	return rdac;
+}
+
+/* The bias that a pot count and a sign give: what _rdac_for() is the inverse of. */
+static float _voltage_of(struct channel * ch, uint8_t rdac, bool negative){
+	double calc;
+
+	calc = VOLT_SET_REF;
+	if(negative){
+		calc *= -1;
+	}
+	calc *= rdac;
+	calc /= RDAC_COUNTS;
+	calc /= R_TOP/R_AB + (1+ch->pot.tolerance);
+	return calc/AV;
+}
+
+/* Set the bias as a pot count and a sign. */
+static void _setrdac(struct channel * ch, uint8_t rdac, bool negative){
 	/* The sign lives on the expander. A channel with no expander still gets its
 	 * pot written below (so the bias magnitude is a known 0 at init), but must
 	 * not be addressed at io_exp.address 0: that is the I2C general-call address. */
@@ -109,9 +130,15 @@ static void _setvoltage(struct channel * ch, float voltage){
 		if(negative) tca9554_set(&ch->io_exp,IO_EXP_POLARITY);
 		else tca9554_clear(&ch->io_exp,IO_EXP_POLARITY);
 	}
-	rdac = calc + 0.5;
-	if(rdac >= RDAC_COUNTS) rdac = RDAC_COUNTS-1;
 	ad5258_write_rdac(&ch->pot,rdac);
+}
+
+static void _setvoltage(struct channel * ch, float voltage){
+	uint8_t rdac;
+	bool negative;
+
+	rdac = _rdac_for(ch,voltage,&negative);
+	_setrdac(ch,rdac,negative);
 }
 
 /* Read the bias back: sign from the expander's POLARITY pin, magnitude from the
@@ -121,20 +148,12 @@ static void _setvoltage(struct channel * ch, float voltage){
 static int _getvoltage(struct channel * ch, float * voltage){
 	uint8_t io;
 	uint8_t rdac;
-	double calc;
 
 	if(!tca9554_read(&ch->io_exp,&io)) return 0;
-	calc = VOLT_SET_REF;
-	if(io & IO_EXP_POLARITY){
-		calc *= -1;
-	}
 
 	/* Same rule for the pot: a magnitude we never read is not a magnitude. */
 	if(!ad5258_read_rdac(&ch->pot,&rdac)) return 0;
-	calc *= rdac;
-	calc /= RDAC_COUNTS;
-	calc /= R_TOP/R_AB + (1+ch->pot.tolerance);
-	*voltage = calc/AV;
+	*voltage = _voltage_of(ch,rdac,(io & IO_EXP_POLARITY) != 0);
 	return 1;
 }
 
@@ -200,23 +219,27 @@ static int _probe_io_exp(struct tca9554 * io_exp, uint8_t address){
 	return 0;
 }
 
+/* Both gain pins in ONE write. Until 2.0.1 two of the four ranges were set with
+ * two writes, and a channel that was on went through a third range between
+ * them: 100 uA to 10 uA went by way of 1 uA, the smallest, and a range too small
+ * for the current jams a channel (CHANNEL-STUCK-START.md). */
 static void _setrange(struct channel * ch, enum channel_range range){
+	uint8_t high = 0;
+
 	switch(range){
 		case CH_RANGE_1MA:
-			tca9554_clear(&ch->io_exp, IO_EXP_TIA_GAIN_1 | IO_EXP_TIA_GAIN_0);
 			break;
 		case CH_RANGE_100UA:
-			tca9554_clear(&ch->io_exp, IO_EXP_TIA_GAIN_1);
-			tca9554_set(&ch->io_exp, IO_EXP_TIA_GAIN_0);
+			high = IO_EXP_TIA_GAIN_0;
 			break;
 		case CH_RANGE_10UA:
-			tca9554_set(&ch->io_exp, IO_EXP_TIA_GAIN_1);
-			tca9554_clear(&ch->io_exp, IO_EXP_TIA_GAIN_0);
+			high = IO_EXP_TIA_GAIN_1;
 			break;
 		case CH_RANGE_1UA:
-			tca9554_set(&ch->io_exp, IO_EXP_TIA_GAIN_1 | IO_EXP_TIA_GAIN_0);
+			high = IO_EXP_TIA_GAIN_1 | IO_EXP_TIA_GAIN_0;
 			break;
 	}
+	tca9554_update(&ch->io_exp, high, (IO_EXP_TIA_GAIN_1 | IO_EXP_TIA_GAIN_0) & ~high);
 }
 
 /* Read the TIA gain pins back off the expander and decode the range. Returns 0
@@ -339,9 +362,87 @@ float ChannelReadRTD(uint8_t channel_num){
 }
 
 
+/*
+ * The start bias (firmware 2.0.1).
+ *
+ * A channel that is connected at a low bias can settle in a wrong state: the
+ * sensor is driven several times too hard and the resistance reads several
+ * times too low, with the sensed voltage sitting on the bias asked for
+ * (Claude/long-term-memory/CHANNEL-STUCK-START.md). On the bench a channel that
+ * was connected at 14 to 15 mV started right, and stayed right when its bias
+ * was lowered afterwards with the relay left closed, once the bias had had a
+ * second and more to arrive; 0.3 s was not enough, and 13 mV was too low.
+ *
+ * The START BIAS is a count of the bias pot, CH_START_RDAC of 63, about
+ * 14.4 mV, and not a voltage: the sense amplifier reads to about 15.8 mV on a
+ * board whose 3.3 V supply is at its nominal value and to less on one whose
+ * supply is low, so the start bias is kept a millivolt and more below that. A
+ * count also keeps it clear of what the pot's tolerance does to a voltage.
+ *
+ * So a channel that goes from off to on with a bias below the start bias is
+ * started in three steps:
+ *   1. it is connected at the start bias, of the sign asked for, on the START
+ *      RANGE: a range large enough for the current at that bias. The current is
+ *      up to (start bias / bias asked) times what the range asked for was chosen
+ *      to carry, and a range too small for its current jams the channel, which
+ *      lasts after the bias is lowered;
+ *   2. CH_START_HOLD_MS after its relay closed, its current is measured. If
+ *      that current fits the range asked for (at most CH_START_FIT times the
+ *      range's name, inside what the range reads), the channel is put on the
+ *      range asked for, and CH_START_SETTLE_MS later its bias is lowered to the
+ *      one asked for;
+ *   3. if it does not fit, the other way round: the bias is lowered first, and
+ *      CH_START_SETTLE_MS later the channel is put on the range asked for.
+ * The order of step 2 is the better one, and it is taken whenever it is safe:
+ * the bias then comes down on the smallest range that carries the current,
+ * where a control loop that would swing is held back by the range's own limit.
+ * On one bench board a 10 kOhm lowered on a range ten times too large fell into
+ * the wrong state on the way and needed up to three seconds on its own range
+ * to leave it. Step 3 is for a sensor that sits so high in its range that the
+ * start bias would overload it.
+ * The steps are taken by MeasTask between two measurements
+ * (ChannelStartService). The command is answered at once, as before, and its
+ * reply names the bias and the range that were asked for. For those seconds a
+ * board's MEAS lines show the start; nothing else in any message changes.
+ *
+ * A command to a channel whose start is still under way changes what the start
+ * ends at; switching it off ends the start. A channel that is already on is
+ * never taken back to the start bias: its bias and range are set as they
+ * always were.
+ *
+ * The lock keeps the two tasks that set a bias apart (the command task, and
+ * MeasTask during a start). It is created by the first command that sets a
+ * channel, and NOT at boot: nothing new runs at boot. Without it (the
+ * allocation failed) a channel is switched on the way 2.0.0 did it.
+ */
+#define CH_START_RDAC		58
+#define CH_START_HOLD_MS	2000
+#define CH_START_SETTLE_MS	1000
+#define CH_START_FIT		1.6f
+static SemaphoreHandle_t s_start_lock;
+
+/* The range a channel is connected on: the range asked for, moved up far enough
+ * that the current at the start bias is no more than 1.5 times what the range
+ * asked for carries at the bias asked for (a range reads to 1.65 times its
+ * name). One range up is ten times the current. */
+static enum channel_range _start_range(uint8_t rdac, enum channel_range asked){
+	int range = asked;
+
+	if(rdac*3 < CH_START_RDAC*2) range++;		//the start bias is more than 1.5 times the bias asked for
+	if(rdac*15 < CH_START_RDAC) range++;		//more than 15 times
+	if(rdac*150 < CH_START_RDAC) range++;		//more than 150 times
+	if(range > CH_RANGE_1MA) range = CH_RANGE_1MA;
+	return (enum channel_range)range;
+}
+
 int ChannelGetState(uint8_t channel_num, struct channel_state *state){
 	struct channel * ch = &channels[channel_num];
+	uint8_t rdac;
+	bool negative;
+
 	if(state != NULL){
+		/* Only the command task asks for the state itself, so only it waits here. */
+		if(s_start_lock != NULL) xSemaphoreTake(s_start_lock,portMAX_DELAY);
 		state->io_exp_ok = ch->io_exp_ok
 				&& _getrange(ch,&state->range)
 				&& _getvoltage(ch,&state->voltage);
@@ -349,13 +450,29 @@ int ChannelGetState(uint8_t channel_num, struct channel_state *state){
 			/* Placeholders only; the CH ack reports range 0 for this case. */
 			state->range = CH_RANGE_1MA;
 			state->voltage = 0.0f;
+		}else if(ch->start_phase){
+			/* Its start is still under way: report the bias and the range it was
+			 * asked for and is being taken to, the bias as the pot will read it
+			 * back then. */
+			rdac = _rdac_for(ch,ch->start_target,&negative);
+			state->voltage = _voltage_of(ch,rdac,negative);
+			state->range = (enum channel_range)ch->start_range;
 		}
+		if(s_start_lock != NULL) xSemaphoreGive(s_start_lock);
 	}
 	return ch->isolate;
 }
 
 void ChannelSetState(uint8_t channel_num, const struct channel_state *state,bool isolate){
 	struct channel * ch = &channels[channel_num];
+	float bias = state->voltage;
+	enum channel_range range = state->range;
+	bool write_bias = 1;
+	bool write_range = 1;
+	bool at_start_bias = 0;
+	bool negative;
+	uint8_t rdac;
+
 	if(!ch->io_exp_ok){
 		/* No expander answered at init: the relay, the polarity and the TIA gain
 		 * all hang off it, so nothing requested here can actually be set. Refuse
@@ -364,10 +481,116 @@ void ChannelSetState(uint8_t channel_num, const struct channel_state *state,bool
 		ch->isolate = 1;
 		return;
 	}
-	_setvoltage(ch,state->voltage);
-	_setrange(ch,state->range);
-	if(isolate != ch->isolate)
+
+	if(s_start_lock == NULL) s_start_lock = xSemaphoreCreateMutex();
+	if(s_start_lock != NULL) xSemaphoreTake(s_start_lock,portMAX_DELAY);
+
+	rdac = _rdac_for(ch,bias,&negative);	//the pot count of the bias asked for
+	if(isolate){
+		ch->start_phase = 0;
+	}else if(ch->isolate){
+		/* Off to on. A bias below the start bias is reached by way of it. */
+		ch->start_phase = 0;
+		if(s_start_lock != NULL && rdac < CH_START_RDAC){
+			ch->start_target = bias;
+			ch->start_range = range;
+			range = _start_range(rdac,range);
+			ch->start_held = range;
+			at_start_bias = 1;
+			ch->start_phase = 1;
+		}
+	}else if(ch->start_phase){
+		/* On, and its start is still under way. */
+		if(rdac < CH_START_RDAC){
+			/* The start runs on; this is what it ends at. A bias that has
+			 * already been lowered is set now, the range at the start's end. */
+			ch->start_target = bias;
+			ch->start_range = range;
+			if(ch->start_phase != 2) write_bias = 0;	//phases 1 and 3 are still at the start bias
+			write_range = 0;
+		}else{
+			ch->start_phase = 0;		//asked for the start bias or more: set it now
+		}
+	}
+
+	if(at_start_bias) _setrdac(ch,CH_START_RDAC,negative);
+	else if(write_bias) _setvoltage(ch,bias);
+	if(write_range) _setrange(ch,range);
+	if(isolate != ch->isolate){
 		_relay(ch,isolate);
+		ch->start_since = xTaskGetTickCount();	//the hold runs from the closed relay
+	}
+	/* A relay that could not be driven retires the channel: no start on that. */
+	if(ch->isolate) ch->start_phase = 0;
+
+	if(s_start_lock != NULL) xSemaphoreGive(s_start_lock);
+}
+
+/* The phases of a start (struct channel, start_phase):
+ *   1  held at the start bias on the start range
+ *   2  bias lowered, waiting to be put on the range asked for
+ *   3  on the range asked for, still at the start bias, waiting to be lowered */
+void ChannelStartService(void){
+	struct channel * ch;
+	TickType_t now;
+	TickType_t since;
+	float current;
+	bool due;
+	int i;
+
+	if(s_start_lock == NULL) return;	//no channel has been set since boot
+	for(i=0;i<NUM_CHANNELS;i++){
+		ch = &channels[i];
+		if(!ch->start_phase) continue;	//the usual case, and it takes no lock
+
+		/* The current at the end of the hold, measured BEFORE the lock is taken:
+		 * a measurement takes 75 ms and more, and the command task must not wait
+		 * that long for the lock. Whether it is used is decided under the lock. */
+		current = NAN;
+		due = 0;
+		since = ch->start_since;
+		if(ch->start_phase == 1
+				&& (TickType_t)(xTaskGetTickCount() - since) >= pdMS_TO_TICKS(CH_START_HOLD_MS)){
+			due = 1;
+			if(ch->start_held != ch->start_range) current = fabsf(ChannelReadCurrent(i));
+		}
+
+		xSemaphoreTake(s_start_lock,portMAX_DELAY);
+		now = xTaskGetTickCount();
+		if(ch->isolate){
+			ch->start_phase = 0;
+		}else if(ch->start_phase == 1){
+			if(!due || ch->start_since != since){
+				/* Not yet; or a command began this channel's start again while
+				 * the current was being measured. */
+			}else if(ch->start_held == ch->start_range){
+				/* Already on the range asked for: lower the bias, and the start is over. */
+				_setvoltage(ch,ch->start_target);
+				ch->start_phase = 0;
+			}else if(current == current
+					&& current <= CH_START_FIT * 1e-6f * ChannelRangeNumToUa((enum channel_range)ch->start_range)){
+				/* The current fits the range asked for: the range first. */
+				_setrange(ch,(enum channel_range)ch->start_range);
+				ch->start_phase = 3;
+			}else{
+				/* It does not fit, or it was not measured: the bias first. */
+				_setvoltage(ch,ch->start_target);
+				ch->start_phase = 2;
+			}
+			if(ch->start_phase != 1) ch->start_since = now;
+		}else if(ch->start_phase == 2
+				&& (TickType_t)(now - ch->start_since) >= pdMS_TO_TICKS(CH_START_SETTLE_MS)){
+			_setrange(ch,(enum channel_range)ch->start_range);
+			ch->start_phase = 0;
+		}else if(ch->start_phase == 3
+				&& (TickType_t)(now - ch->start_since) >= pdMS_TO_TICKS(CH_START_SETTLE_MS)){
+			_setvoltage(ch,ch->start_target);
+			/* A command may have asked for another range meanwhile. */
+			_setrange(ch,(enum channel_range)ch->start_range);
+			ch->start_phase = 0;
+		}
+		xSemaphoreGive(s_start_lock);
+	}
 }
 
 void ChannelAutoRange(uint8_t channel_num, float max_voltage, float max_resistance){
