@@ -22,6 +22,17 @@ What the three version numbers promise SPARC CS is in `POEI-COMMANDS-AND-VERSION
 
 A board that was flashed with the candidate needs no second flash at the release: its read-back already matched the released file's sum.
 
+## A fix released in a day: `2.0.1` on 2026-12-01
+
+`2.0.1` changes how a channel is switched on and no message. It was released the evening before two boards went to a customer, and the order above held with these differences:
+
+- **The checks were aimed at the setting the boards go out for** (the customer's bias and range, resistors of the sensors' size on every channel), beside the checks of the fix itself. Ask for that setting first: it decided what had to be measured, and at it the fix's own code did not even run.
+- **The boards that leave were the boards under test,** already on the candidate, so the release flashed nothing.
+- **A third board came from the box** (the trap below), because one bench board refused the image.
+- **SPARC CS's check was asked by Fleet Link in the morning and answered within the hour:** 105 checks and two real runs on one board.
+- **The cable-pull test was not run,** on the ground that the USB code was unchanged, and Ryan was told.
+- **The release was made in the evening on Ryan's word given in the afternoon,** after an unattended run of three hours showed nothing wrong; the run went on through the night, with the rule that no new code is built or shipped unattended.
+
 ## Rules that came out of it
 
 - **A board leaves the bench only on a tagged image.** A board on a test build stays on the bench.

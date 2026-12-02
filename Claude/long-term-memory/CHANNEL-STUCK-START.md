@@ -45,7 +45,7 @@ Measured on one board (`2.0.0`) on 2026-11-30, three tries of each case, all ali
 
 ## A start sequence in firmware: what it cures and what it cannot
 
-Built and tested on 2026-11-30 and 12-01 as a candidate for firmware `2.0.1` (commit `d73aab4`, on the branch `fix/fw-2.0.1-start-bias` while it is unmerged; how it works for a PC is in `POEI-COMMANDS-AND-VERSIONS.md` beside this file, "The start bias"). As of 2026-12-01 it is a candidate on two bench boards, not a release.
+Built and tested on 2026-11-30 and 12-01, and released as firmware `2.0.1` on 2026-12-01 (tag `v2.0.1` on commit `d73aab4`; how it works for a PC is in `POEI-COMMANDS-AND-VERSIONS.md` beside this file, "The start bias"). It was released as a quick fix for two boards that were to go to a customer the next day, with the rule in "What it cannot do" below, and not as the cure of the fault: that is in the circuit.
 
 **The sequence.** A channel switched on below the start bias is (1) connected at the start bias, step 58 of the bias pot's 63, about 14.4 mV, on a range large enough for the current at that bias; (2) after 2 s its current is measured, and if it fits the range asked for, the channel is put on that range and its bias lowered a second later; (3) if it does not fit, the bias is lowered first and the range set a second later. Each piece was paid for:
 
@@ -68,7 +68,8 @@ Built and tested on 2026-11-30 and 12-01 as a candidate for firmware `2.0.1` (co
 
 - every start right, alone and with three channels switched on back to back, after pauses of 2 s and 20 s, and through holds of 15 minutes (resistors of the sensors' size stayed within 0.03 %);
 - an asked 15 mV is sensed as 14.78 to 15.03 mV depending on the channel, under the 15.8 mV limit, and each resistor of the sensors' size reads the same at 15 mV as at 8 mV to within 0.2 %: nothing clips;
-- a board reads the same on a direct micro-USB to USB-A cable as on a hub with its own supply (30 starts, the same readings to 0.02 %).
+- a board reads the same on a direct micro-USB to USB-A cable as on a hub with its own supply (30 starts, the same readings to 0.02 %);
+- an unattended evening before the release, in cycles of starts alone and together, starts at 8 mV, pauses and half-hour holds: 316 starts on the two boards, none in the wrong state, and six holds in which resistors of the sensors' size stayed within 0.03 %.
 
 **What it cannot do.**
 
